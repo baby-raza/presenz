@@ -239,6 +239,7 @@
         let authMode = 'login';
         let activeTab = 'dashboard';
         let unsubscribers = [];
+        let isLocalMode = false;
 
         // Global Application State
         window.state = {
@@ -266,6 +267,30 @@
             app = initializeApp(firebaseConfig);
             auth = getAuth(app);
             db = getFirestore(app);
+        } else {
+            isLocalMode = true;
+        }
+
+        // Local Storage Fallback Helpers
+        function getLocalKey(colName) {
+            const uid = currentUser?.uid || 'local-user';
+            return `sia_smart_${uid}_${colName}`;
+        }
+        function loadLocalState() {
+            const uid = currentUser?.uid || 'local-user';
+            const savedSettings = localStorage.getItem(`sia_smart_${uid}_settings`);
+            if (savedSettings) window.state.settings = { ...window.state.settings, ...JSON.parse(savedSettings) };
+            ['students', 'attendance', 'journals', 'assessments', 'waliStudents', 'waliNotes'].forEach(col => {
+                const raw = localStorage.getItem(`sia_smart_${uid}_${col}`);
+                window.state[col] = raw ? JSON.parse(raw) : [];
+            });
+            document.getElementById('sidebar-user-name').textContent = window.state.settings.namaGuru;
+            document.getElementById('sidebar-school-name').textContent = window.state.settings.namaSekolah;
+            document.getElementById('header-semester-badge').textContent = `${window.state.settings.tahunPelajaran} - ${window.state.settings.semester}`;
+        }
+        function saveLocalCol(colName) {
+            const uid = currentUser?.uid || 'local-user';
+            localStorage.setItem(`sia_smart_${uid}_${colName}`, JSON.stringify(window.state[colName]));
         }
 
         // Navigation Definition
@@ -381,10 +406,21 @@
 
         window.handleAuthSubmit = async (e) => {
             e.preventDefault();
-            if (!auth) return showToast('Konfigurasi database belum tersedia.', 'error');
             const email = document.getElementById('auth-email').value.trim();
             const password = document.getElementById('auth-password').value;
             const name = document.getElementById('auth-name').value.trim();
+
+            if (isLocalMode) {
+                currentUser = { uid: btoa(email).replace(/[^a-zA-Z0-9]/g, ''), email };
+                localStorage.setItem('sia_smart_active_user', JSON.stringify(currentUser));
+                if (authMode === 'register' && name) {
+                    window.state.settings.namaGuru = name;
+                    localStorage.setItem(`sia_smart_${currentUser.uid}_settings`, JSON.stringify(window.state.settings));
+                }
+                enterAppLocal();
+                showToast('Berhasil masuk (Mode Lokal)!', 'success');
+                return;
+            }
 
             try {
                 if (authMode === 'login') {
@@ -404,7 +440,13 @@
         };
 
         window.loginAnonymouslyDemo = async () => {
-            if (!auth) return;
+            if (isLocalMode) {
+                currentUser = { uid: 'tamu-lokal', email: 'Pengguna Tamu (Lokal)' };
+                localStorage.setItem('sia_smart_active_user', JSON.stringify(currentUser));
+                enterAppLocal();
+                showToast('Berhasil masuk sebagai Tamu (Mode Lokal)!', 'info');
+                return;
+            }
             try {
                 await signInAnonymously(auth);
                 showToast('Berhasil masuk dengan akses cepat!');
@@ -413,8 +455,30 @@
             }
         };
 
+        function enterAppLocal() {
+            document.getElementById('auth-screen').classList.add('hidden');
+            document.getElementById('app-shell').classList.remove('hidden');
+            document.getElementById('header-user-email').textContent = currentUser.email;
+            const syncBadge = document.getElementById('sync-status');
+            if (syncBadge) {
+                syncBadge.className = 'hidden sm:inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-orange-50 text-orange-700';
+                syncBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-orange-500"></span> Mode Lokal';
+            }
+            loadLocalState();
+            renderNav();
+            navigate('dashboard');
+            lucide.createIcons();
+        }
+
         window.handleLogout = async () => {
-            if (!auth) return;
+            if (isLocalMode) {
+                currentUser = null;
+                localStorage.removeItem('sia_smart_active_user');
+                document.getElementById('auth-screen').classList.remove('hidden');
+                document.getElementById('app-shell').classList.add('hidden');
+                showToast('Anda telah keluar dari akun.', 'info');
+                return;
+            }
             unsubscribers.forEach(u => u());
             unsubscribers = [];
             await signOut(auth);
@@ -423,8 +487,15 @@
 
         // Initial Auth Bootstrap
         async function initAuth() {
-            if (!auth) {
-                document.getElementById('auth-screen').classList.remove('hidden');
+            if (isLocalMode) {
+                const savedUser = localStorage.getItem('sia_smart_active_user');
+                if (savedUser) {
+                    currentUser = JSON.parse(savedUser);
+                    enterAppLocal();
+                } else {
+                    document.getElementById('auth-screen').classList.remove('hidden');
+                }
+                lucide.createIcons();
                 return;
             }
             try {
@@ -1706,6 +1777,15 @@
                 mataPelajaran: document.getElementById('set-mapel').value.trim(),
                 daftarKelas: document.getElementById('set-kelas').value.split(',').map(c => c.trim()).filter(Boolean)
             };
+            if (isLocalMode) {
+                window.state.settings = { ...window.state.settings, ...data };
+                localStorage.setItem(`sia_smart_${currentUser.uid}_settings`, JSON.stringify(window.state.settings));
+                document.getElementById('sidebar-user-name').textContent = window.state.settings.namaGuru;
+                document.getElementById('sidebar-school-name').textContent = window.state.settings.namaSekolah;
+                document.getElementById('header-semester-badge').textContent = `${window.state.settings.tahunPelajaran} - ${window.state.settings.semester}`;
+                showToast('Pengaturan berhasil disimpan (Mode Lokal)!');
+                return;
+            }
             await setDoc(doc(db, 'artifacts', appId, 'users', currentUser.uid, 'settings', 'profile'), data);
             showToast('Pengaturan berhasil disimpan!');
         };
